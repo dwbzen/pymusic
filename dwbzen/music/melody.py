@@ -6,14 +6,12 @@ Created on Oct 22, 2026
 
 from music.musicUtils import MusicUtils
 from music21 import stream, note, pitch, duration, Music21Object, tie
-from music21 import metadata, instrument, tempo, meter, interval
+from music21 import metadata, tempo, meter
 from music.keys import Keys
 from music.key import  Key
 from music.generalUtils import GeneralUtils
 from music.notes import Notes
-from music.scale import Scale
 from music.scales import Scales
-import argparse
 from typing import List
 from dataclasses import dataclass, field
 from enum import Enum
@@ -108,11 +106,11 @@ class Melody(object):
         The API supports tone row operations: inverted, retrograde, inverted-retrograde, and transposition.
     """
     def __init__(self, name:str, key_name:str="C-Major", startNote=None, formula:List[int]=None, 
-                 duration:str|DurationType=None, metronome_mark=None, notes:str=None, randomMelody:(str,str,int,bool,float)=None):
+                 duration:str|DurationType=None, metronome_mark=None, notes:str=None, randomMelody:(str,str,int,str,bool,float,str)=None):
         """
         Construct a new Melody.
         Arguments
-            name - the name of your Melody. If unspecified, the name defaults to "MyMelody"
+            name - the name of your Melody. If unspecified, the name defaults to "My Melody"
             key - optional Key instance. Defaults to C-Major if not provided. The format is <root>-<mode> where mode is "Major" | "Minor"
             
             startNote - must be specified if a formula is also specified.
@@ -126,9 +124,15 @@ class Melody(object):
             metronome_mark - (int, str) duple specifying the b.p.m and the note value that receives the beat.
             notes - the notes of the melody specified as a comma-separated note values. See parse_note() below for more info.
                 Internally, notes are converted to a StaffObject
-            random_melody - a (str, str, int, bool) 5-element tupple specifying the range of notes (as start_note, end_note),
-                the number of notes, how to sample (True - sample with replacement), and the probability that a rest appears instead of a note
-                to use in creating a random melody. For example: ("C4", "F5", 12, True, 0.0)          .
+            random_melody -  (start_note, end_note, length, sample, twelve_tone, rest_probabilty)
+                a (str, str, int, str, bool, float) 6-element tupple specifying:
+                0,1 : the range of notes (as start_note, end_note),
+                2 : the number of notes, 
+                3 : how to sample (choices - sample with replacement, sample - sample without replacement),
+                4 : enable 12-tone sampling within the range (otherwise samples only notes in the specified key),
+                5 : the probability that a rest appears instead of a note.
+                6 : the name of the duration_weights map to use
+                For example: ("C4", "F5", 12, "choices", True, 0.0, "eighths")          .
             
             All arguments except name may be omitted, notes may be added with addNote() function.
                 
@@ -154,10 +158,10 @@ class Melody(object):
             for anote  in note_list:
                 self._notes.append(f"{anote.nameWithOctave}/{self._duration.value}/0")    # for example, "C4/quarter/0" where dots == 0
                 
-        elif randomMelody is not None:    # (str,str,int,bool,float)
-            self.random_melody(randomMelody[2], (randomMelody[:2]), randomMelody[3], randomMelody[4])
+        elif randomMelody is not None:    # (str, str, int, str, bool,float, str)
+            self.random_melody(randomMelody[:2], randomMelody[2], randomMelody[3], randomMelody[4], randomMelody[5], randomMelody[6])
         else: 
-            self._notes = list() if notes is None else notes    # could be empty in which cas notes are added with add_note()
+            self._notes = list() if notes is None else notes    # could be empty in which case notes are added with add_note()
             #
             # Convert the notes to StaffObjects
             #
@@ -253,25 +257,25 @@ class Melody(object):
             Computed range is [0.25, 0.5, 0.75, 1.0,   1.25, 1.5, 1.75, 2.0,   2.25, 2.5, 2.75, 3.0,   3.25, 3.5, 3.75, 4.0]
         """
         if cls._QUARTER_LENGTHS is None:
-            cls._QUARTER_LENGTHS = [x/4 for x in range(1,17)]
+            cls._QUARTER_LENGTHS = MusicUtils.get_quarter_lengths()
         return cls._QUARTER_LENGTHS
     
     @classmethod
-    def get_duration_weights(cls)->List[int]:
+    def get_duration_weights(cls, name="default")->List[int]:
         """ Gets relative weights for use in random.choices of QUARTER_LENGTHS
             Returns a List[int] of length 16. 
             The most likely is 0.5 which corresponds to an eight note, followed by 16th, quarter, ... up to a whole note
         """
         if cls._DURATION_WEIGHTS is None:  #
-            cls._DURATION_WEIGHTS = [5,20,3,10,  2,8,2,6,  0,1,0,1,  0,1,0,1] 
+            cls._DURATION_WEIGHTS = MusicUtils.get_duration_weights(name)
         return cls._DURATION_WEIGHTS
     
     @classmethod
-    def get_durations(cls, length:int)->List[duration.Duration]:
+    def get_durations(cls, length:int, duration_weights:str)->List[duration.Duration]:
         """ Gets a List  of Durations having 'length' elements.
         """
         qlen = Melody.get_quarter_lengths()
-        weights = Melody.get_duration_weights()
+        weights = Melody.get_duration_weights(name=duration_weights)
         quarter_lengths =  random.choices(qlen, weights=weights, k=length)
         durs = [duration.Duration(ql) for ql in quarter_lengths]
         return durs
@@ -291,20 +295,23 @@ class Melody(object):
 
         return scale_notes
     
-    def random_melody(self, length:int, note_range:(str,str), sample:str, twelve_tone:bool, rest_probabilty:float=0.0)->None:
+    def random_melody(self, note_range:(str,str), length:int, sample:str, twelve_tone:bool, rest_probabilty:float=0.0, duration_weights="default")->None:
         """ Create a random melody.
             Arguments:
                 length - the melody length to produce (number of notes)
                 note_range - sample from the notes in this range. For example ("C4", "C6")
                 sample - how to sample the notes in the note_range.
-                    True - sample with replacement
-                    False - sample without replacement
-                    If False, the len of notes in note_range must be <= length of the melody.
+                    True - sample with replacement, so notes may be duplicated
+                    False - sample without replacement, so melody line notes are distinct
+                    If False, the len of notes in note_range must be >= length of the created melody.
                 twelve_tone - enable 12-tone note selection
                 rest_probability - the probability that a rest can appear in the Melody in place of a note.
                                    Default is 0.0
+                duration_weights - the name of the duration_weights map to use to determine durations. Default value is "default"
+                    The name must be a duration_weights key in theory.json
             Returns:
                 None. Initializes self with A List[StaffObject].
+                
             Raises: random.sample() raises a ValueError if Sample larger than population or is negative
             Note that if rest_probability > 0.0, there will be fewer notes than specified by 'length'.
             That's because of the random substitution of a Rest in place of a Note.
@@ -339,7 +346,7 @@ class Melody(object):
         #
         # create Staff objects
         #
-        durations = Melody.get_durations(length)    # List[duration.Duration]
+        durations = Melody.get_durations(length, duration_weights)    # List[duration.Duration]
         index = 0
         nnotes = 0
         for anote in melody_notes:
@@ -365,7 +372,7 @@ class Melody(object):
                 sobj2 = StaffObject(staffObjectType=objectType, pitch=p, quarterLength=dur.quarterLength, dots=dur.dots, tieType="stop")
                 self._staff_objects.append(sobj2)
                 if self.debug > 0:
-                    print(f"  staffObjects:  {sobj1}  {sobj2}")              
+                    print(f"  staffObjects:  {sobj1}  {sobj2}")
             else:
                 staffObject = StaffObject(staffObjectType=objectType, pitch=p, quarterLength=note_duration.quarterLength, dots=note_duration.dots)
                 if self.debug > 0:
@@ -450,64 +457,8 @@ class Melody(object):
         
 
 def main():
-    keys = Keys()
-    key_names = keys.key_names
-        
-    description = "Construct and view a Melody"
-    parser = argparse.ArgumentParser(prog="Melody", description=description)
-    parser.add_argument("--name", help="Melody name", type=str, default="MyMelody")
-    parser.add_argument("--notes", help="String of comma-separated notes", type=str, default="C4/quarter")
-    #
-    # random melody arguments
-    #
-    parser.add_argument("--random", "-R",
-                        help="Create a random melody of a specified length from a given range of notes. Format is: 'start_note/end_note/length'",
-                        type=str, default=None)
-    parser.add_argument("--rest", help="Probability that a rest will appear in a random melody Default is 0.0 (no rests)",
-                        type=float, default=0.0)
-    parser.add_argument("--sample", "-S", help="How to sample notes: 'choices': sample with replacement, 'sample': without replacement ", type=str,
-                        choices=["sample","choices"], default="choices")
-    #
-    # format and playback
-    #
-    parser.add_argument("--instrument", help="The instrument name, default is 'Piano'", type=str, default="Piano")
-    parser.add_argument("--key", "-K", 
-            help="Optional key signature, for example 'Eb-Major', 'F-Minor'. Default key is 'C-Major'. Used to determine accidentals in the scale and the tonic/root note.",
-            choices = key_names, type=str, default="C-Major")
-    parser.add_argument("--fmt", "-F", help="Display the Melody in MuseScore, lilypond or as a list of pitches or notes",  
-        type=str, choices=["pitches", "notes", "musicxml", "musicxml.png", "text", "midi", "lily", "lily.pdf"], default="notes")
-    #
-    # additional parts (TODO)
-    #
-    parser.add_argument("--harmonize", "-H", help="Harmonize the main melody with a second melody part", type=str, default=None)
-    parser.add_argument("--chords", "-C", help="Add a second part consisting of chords.", type=str, default=None)
-    
-    args = parser.parse_args()
-    key_name = args.key
-    
-    if args.random is not None:
-        rand_args = args.random.split("/")
-        if len(rand_args) != 3:
-            print("Format is: 'start_note/end_note/length'")
-            return
-        
-        start_note = MusicUtils.get_note(rand_args[0])
-        end_note = MusicUtils.get_note(rand_args[1])
-        length = int(rand_args[2])
-        
-        rest_probabilty=args.rest
-        melody = Melody(name=args.name,  key_name=key_name, randomMelody=(start_note, end_note, length, args.sample, rest_probabilty))
-
-        melody.show(fmt=args.fmt, instrument_name=args.instrument)
-        
-    else:
-        melody = Melody(args.name)
-        note_list = args.notes.split(",")
-        for anote in note_list:
-            melody.add_note(anote)
-        
-        melody.show(fmt=args.fmt, instrument_name=args.instrument)
-        
+    print("Please use MelodyMaker to create melodies.")
+            
 if __name__ == '__main__':
     main()
 

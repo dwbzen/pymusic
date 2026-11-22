@@ -43,6 +43,11 @@ def main():
     parser.add_argument("--twelve_tone", help="Enable 12-tone melodies. Default is to sample only notes within the specified key.", 
                         action="store_true",  default=False)
     #
+    # Duration weights is a map stored in theory.json
+    #
+    parser.add_argument("--duration_weights", "-D", help="Duration weights to use. Default is 'default'", type=str, 
+                        choices=["default","quarters", "eighths", "bass", "sixteenths"], default="default")
+    #
     # format and playback
     #
     parser.add_argument("--instrument", help="The instrument name, default is 'Piano'", type=str, default="Piano")
@@ -72,7 +77,8 @@ def main():
         
         rest_probabilty=args.rest
         twelve_tone = args.twelve_tone
-        melody = Melody(name=args.name,  key_name=key_name, randomMelody=(start_note, end_note, length, args.sample, twelve_tone, rest_probabilty))
+        melody = Melody(name=args.name,  key_name=key_name, 
+                        randomMelody=(start_note, end_note, length, args.sample, twelve_tone, rest_probabilty, args.duration_weights))
 
         melody.show(fmt=args.fmt, instrument_name=args.instrument)
         

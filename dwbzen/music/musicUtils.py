@@ -52,6 +52,17 @@ class MusicUtils(object):
         return theory_data
     
     @staticmethod
+    def get_quarter_lengths()->List[float]:
+        theory = MusicUtils.get_theory()
+        return theory.get("quarter_lengths")
+    
+    @staticmethod
+    def get_duration_weights(name:str)->List[int]:
+        theory = MusicUtils.get_theory()
+        duration_weights = theory["duration_weights"]
+        return duration_weights.get(name)
+    
+    @staticmethod
     def get_interval_map()->Dict[int,str]:
         """Returns a Dict that maps an interval size to an interval name. For example: { 5:"P4", 7:"P5"}
             This returns the cached value if it is not None.
