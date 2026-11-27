@@ -6,7 +6,7 @@ Created on Oct 22, 2026
 
 from music.musicUtils import MusicUtils
 from music21 import stream, note, pitch, duration, Music21Object, tie
-from music21 import metadata, tempo, meter
+from music21 import metadata, tempo, meter, interval
 from music.keys import Keys
 from music.key import  Key
 from music.generalUtils import GeneralUtils
@@ -15,7 +15,8 @@ from music.scales import Scales
 from typing import List
 from dataclasses import dataclass, field
 from enum import Enum
-import random
+import random, copy
+from pandas.core.ops import invalid
 
 class DurationType(Enum):
     WHOLE = "whole"
@@ -49,6 +50,13 @@ class StaffObject:
     # anything that can go into a stream: music21 Note, Pitch, Chord, Clef, Rest, etc.
     music21Object:Music21Object = field(default=None)
     tieType:str = field(default=None)    # "start ", "stop", None
+    
+    def invert(self, ival:interval.Interval):
+        if self.staffObjectType == StaffObjectType.NOTE:
+            anote:note.Note = self.music21Object
+            anote.transpose(ival, inPlace=True)
+            self.pitch = anote.pitch.name
+            self.octave = anote.octave
 
     def __post_init__(self):
         self.isRest = (self.staffObjectType == StaffObjectType.REST)
@@ -212,6 +220,17 @@ class Melody(object):
         staffObject = StaffObject(staffObjectType=objectType, pitch=p, durationType=DurationType(note_duration.type), dots=dots, tieType=tieType)
         
         return staffObject
+
+    @staticmethod
+    def get_inversion(so:StaffObject, ival:interval.Interval)->StaffObject:
+            staffObject:StaffObject = None
+            if so.staffObjectType == StaffObjectType.NOTE:
+                anote:note.Note = so.music21Object
+                tnote = anote.transpose(ival, inPlace=False)
+                p = tnote.nameWithOctave
+                staffObject = StaffObject(staffObjectType=StaffObjectType.NOTE, pitch=p, quarterLength=so.quarterLength,
+                                          durationType=so.durationType, dots=so.dots, tieType=so.tieType)
+            return staffObject
     
     def add_note(self, anote:str)->int:
         staff_object = self.parse_note(anote)
@@ -272,7 +291,7 @@ class Melody(object):
     
     @classmethod
     def get_durations(cls, length:int, duration_weights:str)->List[duration.Duration]:
-        """ Gets a List  of Durations having 'length' elements.
+        """ Gets a List  of Duration having 'length' elements.
         """
         qlen = Melody.get_quarter_lengths()
         weights = Melody.get_duration_weights(name=duration_weights)
@@ -298,25 +317,21 @@ class Melody(object):
     def random_melody(self, note_range:(str,str), length:int, sample:str, twelve_tone:bool, rest_probabilty:float=0.0, duration_weights="default")->None:
         """ Create a random melody.
             Arguments:
-                length - the melody length to produce (number of notes)
+                length - the melody length to produce (number of notes) not including any rests.
                 note_range - sample from the notes in this range. For example ("C4", "C6")
                 sample - how to sample the notes in the note_range.
                     True - sample with replacement, so notes may be duplicated
                     False - sample without replacement, so melody line notes are distinct
                     If False, the len of notes in note_range must be >= length of the created melody.
                 twelve_tone - enable 12-tone note selection
-                rest_probability - the probability that a rest can appear in the Melody in place of a note.
-                                   Default is 0.0
+                rest_probability - the probability that a rest can appear in the Melody in place of a note. Default is 0.0
                 duration_weights - the name of the duration_weights map to use to determine durations. Default value is "default"
                     The name must be a duration_weights key in theory.json
             Returns:
                 None. Initializes self with A List[StaffObject].
                 
             Raises: random.sample() raises a ValueError if Sample larger than population or is negative
-            Note that if rest_probability > 0.0, there will be fewer notes than specified by 'length'.
-            That's because of the random substitution of a Rest in place of a Note.
-            To create a 12-note tone row, set length=12, sample=False, rest_probability to 0.0,
-            and note_range to span 12 notes an octave, for example ("Bb3", "B3")
+
         """
         melody_notes:[note.Note] = list()
         notes_ = self._notes
@@ -346,18 +361,25 @@ class Melody(object):
         #
         # create Staff objects
         #
-        durations = Melody.get_durations(length, duration_weights)    # List[duration.Duration]
-        index = 0
         nnotes = 0
-        for anote in melody_notes:
-            note_duration = durations[index]
-            index += 1
-            isRest = random.random() <= rest_probabilty 
-            if isRest:
-                objectType = StaffObjectType.REST 
+        restObjects = [random.random() <= rest_probabilty for _ in range(length)]    # True if the object in this position is a Rest
+        numberOfRests = sum(restObjects)
+        totalLength = length + numberOfRests
+        durations = Melody.get_durations(totalLength, duration_weights)    # List[duration.Duration]
+        sobjects = list()
+        for ind in range(length):
+            if restObjects[ind]:
+                sobjects.append(melody_notes[ind])    # this will be a Note
+                anote = note.Note("C4")
+                anote.isRest = True
+                sobjects.append(anote)    # this will be a Rest
             else:
-                objectType = StaffObjectType.NOTE
-                nnotes += 1
+                sobjects.append(melody_notes[ind])
+        
+        for item in zip(sobjects, durations):
+            anote = item[0]
+            note_duration = item[1]
+            objectType = StaffObjectType.REST if anote.isRest else StaffObjectType.NOTE
             p = anote.pitch.nameWithOctave
             if self.debug > 0:
                 print(f"pitch: {p}  {objectType} {note_duration}, {note_duration.dots}")
@@ -378,25 +400,131 @@ class Melody(object):
                 if self.debug > 0:
                     print(f"  staffObject:  {staffObject}")
                 self._staff_objects.append(staffObject)
-        
-        #print(f"num of notes: {nnotes}\nnotes: {melody_notes}")
     
-    def inverted(self, inPlace=False):
-        """ Create an inversion of this Melody.
+    def get_intervals(self)->List[interval.Interval]:
+        """ Gets the intervals in this Melody. When rests are encountered, the interval is set to 0 (P1 or perfect unison)
         """
-        raise NotImplementedError("inverted")
+        intervals:List[interval.Interval] = list()
+        p1 = self.staff_objects[0]
+        for so in self.staff_objects[1:]:
+            if so.staffObjectType == StaffObjectType.NOTE:
+                if p1.staffObjectType == StaffObjectType.NOTE:
+                    ival = interval.Interval(pitchStart=p1.music21Object, pitchEnd=so.music21Object)
+                    p1 = so
+                else:
+                    ival = interval.Interval(0)
+                intervals.append(ival)
+            else:    # REST or CHORD
+                intervals.append(interval.Interval(0))
+        return intervals
     
-    def retrograde(self, inPlace=False):
-        raise NotImplementedError("retrograde")
+    def get_inverted_intervals(self)->List[interval.Interval]:
+        """ Gets the inverted intervals of this Melody. When rests are encountered, the interval is between the current
+            note, and the the next non-rest.
+            For example, in the passage C4/1.0,  0/1.0, D4/1.0, the interval stored is from C4 to D4.
+        """
+        intervals:List[interval.Interval] = list()
+        for ival in self.get_intervals():
+            rev_ival = ival.reverse()
+            intervals.append(rev_ival)
+        return intervals
+    
+    def inversion(self, inPlace=False)->type(self)|None:
+        """ Create an inversion of this Melody from self. 
+            Arguments:
+                inPlace - if True the original Melody (self) is overwritten with the inverted Melody,
+            Returns:
+                The inversion of this Melody, relative to the starting note
+            Notes: Any rests in the original melody are preserved in the inversion.
+            TODO - rests not currently taken into account.
+        """
+        inverted_intervals = self.get_inverted_intervals()
+        if inPlace:
+            for so in zip(self._staff_objects, inverted_intervals):
+                so[0].invert(so[1])
+        else:
+            m = copy.deepcopy(self)
+            nobjects = len(m._staff_objects)
+            for ind in range(1,nobjects):
+                so = m._staff_objects[ind-1]
+                ival = inverted_intervals[ind-1]
+                so_inv = Melody.get_inversion(so, ival)
+                m._staff_objects[ind] = so_inv
+
+            return m
+    
+    def retrograde(self, inPlace=False)->type(self)|None:
+        """Create the retrograde (backwards) Melody.
+            Arguments:
+                inPlace - if True the original Melody is overwritten with the retrograde Melody,
+            Returns:
+                The retrograde Melody.
+        """        
+        if inPlace:
+            self._staff_objects.reverse()    # reverses in place
+        else:
+            m = copy.deepcopy(self)
+            m._staff_objects.reverse()
+            return m
     
     def retrograde_inversion(self, inPlace=False):
-        raise NotImplementedError("retrograde_inversion")
+        """ Create an inverted-retrograde of this Melody. 
+            This performs the inversion first, then does the retrograde on the inversion.
+            Arguments:
+                inPlace - if True the original Melody is overwritten with the inverted Melody,
+            Returns:
+                The retrograde-inversion Melody.
+        """
+        if inPlace:
+            self.inversion(inPlace)
+            self.retrograde(inPlace)
+        else:
+            m = copy.deepcopy(self)
+            mi = m.inversion(inPlace=False)
+            mri = mi.retrograde(inPlace=False)
+            return mri
     
     def tone_row(self, rest_probability=0.0, inPlace=False):
         raise NotImplementedError("tone_row")
+    
+    def get_score(self, name:None|str=None)->stream.Score:
+        """Create a stream.Score for this Melody.
+            Arguments:
+                name - optional score name. If None, self.name is used
+            Returns: stream.Score instance.
+        """
+        melodyScore = stream.Score()
+        melodyScore.insert(0, metadata.Metadata())
+        melodyScore.metadata.title = self.name if name is None else name
+        return melodyScore
 
+    def get_part_stream(self,  instrument_name:str, metronome_mark:(int,str), time_signature:str)->stream.Part:
+        part_instrument,transpose_interval = GeneralUtils.get_instrument(instrument_name)
+        part_tempo = tempo.MetronomeMark(number=metronome_mark[0], referent=note.Note(type=metronome_mark[1]))
+        
+        timeSignature = meter.TimeSignature(time_signature)
+        sobj = self.staff_objects[0]
+        first_note = sobj.music21Object.nameWithOctave    # used to determine the Clef
+        part_clef = MusicUtils.getClef(first_note)
+        #
+        # create a Part for this Melody
+        #
+        part_stream = stream.Part()
+        part_stream.insert(0, metadata.Metadata())
+        part_stream.metadata.title = self.name
+        part_stream.insert(part_clef)
+        
+        part_stream.insert(MusicUtils.get_music21_key(self._key, transpose_interval))
+        part_stream.insert(timeSignature)
+        part_stream.insert(part_tempo)
+        part_stream.insert(0, part_instrument)
+        for staff_object in self.staff_objects:
+            sobj = staff_object.music21Object
+            part_stream.append(sobj)
+            # TODO account for transpose_interval > 0
+        return part_stream
 
-    def show(self, fmt:str, instrument_name="Piano", metronome_mark:(int,str)=(120,"quarter"), time_signature:str="4/4")->str|None:
+    def show(self, fmt:str, instrument_name="Piano", metronome_mark:(int,str)=(120,"quarter"), time_signature:str="4/4", scoreName:str=None)->str|None:
         """ Display this scale in a specified format.
             Arguments:
                 format_ - valid choices are: "pitches", "notes", "musicxml", "musicxml.png", "text", "midi", "lily", "lily.pdf"
@@ -407,6 +535,7 @@ class Melody(object):
                     Default value is (100, "quarter"). This also appears in the score display.
                 time_signature - as a string, for example "4/4" or "12/4". Beats per measure (the top number) must be in range(1,17).
                     The note value that gets the beat must be a power of 2: [1,2,4,8,16]
+                name - optional score name. If None, self.name is used
                 
             Raises: a TypeError if the instrument or time signature is invalid.
                 
@@ -428,30 +557,9 @@ class Melody(object):
             print(s)
             return s
         #
-        sobj = self.staff_objects[0]
-        first_note = sobj.music21Object.nameWithOctave    # used to determine the Clef
         
-        scaleScore = stream.Score()
-        scaleScore.insert(0, metadata.Metadata())
-        scaleScore.metadata.title = self.name
-        part_instrument,transpose_interval = GeneralUtils.get_instrument(instrument_name)
-        part_tempo = tempo.MetronomeMark(number=metronome_mark[0], referent=note.Note(type=metronome_mark[1]))
-        
-        timeSignature = meter.TimeSignature(time_signature)
-        part_clef = MusicUtils.getClef(first_note)
-        part_stream = stream.Part()
-        part_stream.insert(0, metadata.Metadata())
-        part_stream.metadata.title = self.name
-        part_stream.insert(part_clef)
-        
-        part_stream.insert(MusicUtils.get_music21_key(self._key, transpose_interval))
-        part_stream.insert(timeSignature)
-        part_stream.insert(part_tempo)
-        part_stream.insert(0, part_instrument)
-        for staff_object in self.staff_objects:
-            sobj = staff_object.music21Object
-            part_stream.append(sobj)
-            # TODO account for transpose_interval > 0
+        scaleScore = self.get_score(scoreName)
+        part_stream = self.get_part_stream(instrument_name,  metronome_mark, time_signature)
         scaleScore.insert(part_stream)
         scaleScore.show(fmt=fmt)
         

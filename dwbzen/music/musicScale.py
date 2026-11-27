@@ -11,12 +11,14 @@ from common.environment import Environment
     Deprecated. Use Scales, Scale classes.
 """
 class MusicScale(object):
+    SCALES_FILE = "common_scaleFormulas.json"
+    
     def __init__(self, scale_name='Major', root_note=Note('C4'), key=Key('C'), resource_folder=None):
         
         
         env = Environment.get_environment()
-        resource_folder = env.resource_base if resource_folder is None else resource_folder
-        filename = f"{resource_folder}/music/scaleFormulas.json"
+        resource_folder = env.get_resource_folder("music")
+        filename = f"{resource_folder}/{MusicScale.SCALES_FILE}"
         with open(filename, "r") as fp:
             scales = json.load(fp)
         self.scales = scales["scales"]
